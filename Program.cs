@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.FileProviders;
 using SunoExporter;
 using SunoExporter.Mcp;
 using SunoExporter.Services;
@@ -16,6 +17,7 @@ var port = Environment.GetEnvironmentVariable("PORT") is { Length: > 0 } p && in
 builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
 builder.Services.AddSingleton<ExportJobService>();
+builder.Services.AddSingleton<BrowserLoginService>();
 builder.Services.AddSingleton<McpHandler>();
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -29,8 +31,27 @@ var initialSettings = Settings.Current;
 Directory.CreateDirectory(Settings.DataDir);
 Directory.CreateDirectory(initialSettings.ExportFolder);
 
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(25),
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
+
+if (Directory.Exists("/usr/share/novnc"))
+{
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = new PhysicalFileProvider("/usr/share/novnc"),
+        RequestPath = "/novnc",
+    });
+}
+
+var browserLogin = app.Services.GetRequiredService<BrowserLoginService>();
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    try { browserLogin.StopAsync().GetAwaiter().GetResult(); } catch { }
+});
 
 // Healthcheck Docker
 app.MapGet("/api/health", () => Results.Ok(new
@@ -73,7 +94,42 @@ app.MapGet("/api/status", (ExportJobService jobs) =>
         mp3Count = files.Count(f => f.Extension == ".mp3"),
         convertibleCount = files.Count(f => f.Convertible),
         currentJob = jobs.CurrentJob,
+        browserLoginAvailable = BrowserLoginService.IsAvailable,
     });
+});
+
+// ---------- Connexion interactive Suno (E-mail/Mot de passe & OAuth Google/Apple/Discord) ----------
+
+app.MapGet("/api/login-browser/status", (BrowserLoginService browser) =>
+    Results.Ok(browser.GetStatus()));
+
+app.MapPost("/api/login-browser/start", async (BrowserStartRequest? req, BrowserLoginService browser, CancellationToken ct) =>
+{
+    var status = await browser.StartAsync(req?.ClearProfile == true, ct);
+    return status.State == "error" ? Results.BadRequest(status) : Results.Ok(status);
+});
+
+app.MapPost("/api/login-browser/stop", async (BrowserLoginService browser) =>
+{
+    await browser.StopAsync();
+    return Results.Ok(browser.GetStatus());
+});
+
+app.MapPost("/api/login-browser/clear-profile", async (BrowserLoginService browser) =>
+{
+    await browser.ClearProfileAsync();
+    return Results.Ok(browser.GetStatus());
+});
+
+app.MapPost("/api/login-browser/signin", async (BrowserLoginService browser, CancellationToken ct) =>
+{
+    var ok = await browser.NavigateToSignInAsync(ct);
+    return Results.Ok(new { ok });
+});
+
+app.MapGet("/api/login-browser/ws", async (HttpContext ctx, BrowserLoginService browser) =>
+{
+    await browser.ProxyVncWebSocketAsync(ctx);
 });
 
 app.MapPost("/api/session", async (SessionRequest req, ExportJobService jobs, CancellationToken ct) =>
@@ -297,6 +353,7 @@ app.MapGet("/api/jobs", (ExportJobService jobs) => Results.Ok(new
 app.Run();
 
 record SessionRequest(string? Cookie);
+record BrowserStartRequest(bool ClearProfile = false);
 record SettingsUpdateRequest(string? NamePattern, bool? DeleteSourcesAfterConvert, string? Theme, string? DefaultSubdir);
 record ExportRequest(List<string>? ClipIds, bool ConvertToMp3 = true, string? Subdir = null, bool? KeepSources = null);
 record ConvertRequest(List<string>? Paths, bool? KeepSources = null);

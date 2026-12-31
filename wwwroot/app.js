@@ -9,6 +9,9 @@ const state = {
   currentSubdir: '',
   lastJobRunning: false,
   mcpInfo: null,
+  browserLoginAvailable: true,
+  browserOpen: false,
+  browserPollTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -87,6 +90,7 @@ async function loadStatus() {
   try {
     const st = await api('/api/status');
     state.connected = st.connected;
+    state.browserLoginAvailable = st.browserLoginAvailable !== false;
     $('versionPill').textContent = `v${st.version}`;
     $('exportFolderHeader').textContent = st.exportFolder;
     setTheme(st.theme);
@@ -99,7 +103,11 @@ async function loadStatus() {
 
     $('adminSessionStatus').textContent = st.connected
       ? `Connecté à Suno${st.remainingDays != null ? ` · Session valide encore ${st.remainingDays} jour(s)` : ''}`
-      : st.expired ? 'Session expirée — collez un nouveau cookie __session' : 'Aucune session Suno enregistrée';
+      : st.expired ? 'Session expirée — reconnectez-vous à Suno' : 'Aucune session Suno enregistrée';
+
+    $('browserLoginBlock').classList.toggle('hidden', !state.browserLoginAvailable);
+    if (!state.browserLoginAvailable) $('manualCookieDetails').open = true;
+    $('btnOpenBrowserLogin').textContent = st.connected ? '🔐 Reconnecter Suno' : '🔐 Se connecter à Suno';
 
     $('btnLogout').disabled = !st.connected && !st.expired;
     $('patternSelect').value = st.namePattern || 'title_artist';
@@ -121,8 +129,16 @@ async function loadStatus() {
 // ---------- Library ----------
 async function loadWorkspaces(refresh = false) {
   if (!state.connected) {
-    $('libStatus').textContent = 'Non connecté — configurez votre session Suno dans Administration & MCP.';
-    $('clipList').innerHTML = `<div class="empty-state">Connectez votre compte Suno dans l'onglet <strong>Administration &amp; MCP</strong> pour parcourir et exporter vos titres.</div>`;
+    $('libStatus').textContent = 'Non connecté — connectez votre compte Suno.';
+    $('clipList').innerHTML = `
+      <div class="empty-state">
+        <p style="margin:0 0 14px">Connectez votre compte Suno (E-mail/Mot de passe, Google, Apple, Discord…) pour parcourir et exporter vos titres.</p>
+        ${state.browserLoginAvailable
+          ? `<button class="btn accent btn-lg" id="btnEmptyBrowserConnect">🔐 Se connecter à Suno</button>`
+          : `<button class="btn accent" id="btnEmptyGoAdmin">Ouvrir Administration &amp; MCP</button>`}
+      </div>`;
+    $('btnEmptyBrowserConnect')?.addEventListener('click', () => openBrowserLogin(false));
+    $('btnEmptyGoAdmin')?.addEventListener('click', () => document.querySelector('.tab[data-tab="admin"]').click());
     return;
   }
   $('libStatus').textContent = 'Chargement des espaces…';
@@ -598,6 +614,148 @@ $('btnClosePlayer').onclick = () => {
 function closeModal() { $('modalBackdrop').classList.add('hidden'); }
 $('btnCloseModal').onclick = closeModal;
 $('modalBackdrop').addEventListener('click', (e) => { if (e.target === $('modalBackdrop')) closeModal(); });
+
+// ---------- Navigateur interactif (Login / Mot de passe & OAuth Google/Apple/Discord) ----------
+
+function formatShortUrl(url) {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    return u.hostname + (u.pathname && u.pathname !== '/' ? u.pathname.slice(0, 28) : '');
+  } catch { return ''; }
+}
+
+async function openBrowserLogin(clearProfile = false) {
+  const modal = $('browserModalBackdrop');
+  const frame = $('browserVncFrame');
+  const pill = $('browserStatusPill');
+  const msg = $('browserStatusMsg');
+  const urlText = $('browserUrlText');
+  const fb = $('sessionFeedback');
+  fb.classList.add('hidden');
+
+  pill.textContent = 'Démarrage…';
+  msg.textContent = clearProfile
+    ? 'Réinitialisation du profil et ouverture du navigateur sécurisé…'
+    : 'Ouverture du navigateur sécurisé sur suno.com…';
+  urlText.textContent = '';
+  $('browserPasteBar').classList.add('hidden');
+  $('browserPasteInput').value = '';
+  frame.src = 'about:blank';
+
+  modal.classList.remove('hidden');
+  state.browserOpen = true;
+
+  try {
+    const st = await api('/api/login-browser/start', {
+      method: 'POST',
+      body: JSON.stringify({ clearProfile }),
+    });
+    updateBrowserUi(st);
+    frame.src = `/login-vnc.html?t=${Date.now()}`;
+    startBrowserPoll();
+  } catch (e) {
+    pill.textContent = 'Erreur';
+    msg.textContent = e.message;
+    showToast(`Erreur navigateur : ${e.message}`);
+  }
+}
+
+function updateBrowserUi(st) {
+  const pill = $('browserStatusPill');
+  const msg = $('browserStatusMsg');
+  const urlText = $('browserUrlText');
+  const labels = {
+    starting: 'Démarrage…',
+    ready: 'En attente de connexion',
+    verifying: 'Vérification…',
+    connected: 'Connecté ✔',
+    error: 'Erreur',
+    idle: 'Fermé',
+  };
+  pill.textContent = labels[st.state] || st.state;
+  msg.textContent = st.message || '';
+  urlText.textContent = formatShortUrl(st.currentUrl);
+}
+
+function startBrowserPoll() {
+  clearInterval(state.browserPollTimer);
+  state.browserPollTimer = setInterval(async () => {
+    if (!state.browserOpen) {
+      clearInterval(state.browserPollTimer);
+      return;
+    }
+    try {
+      const st = await api('/api/login-browser/status');
+      updateBrowserUi(st);
+      if (st.state === 'connected') {
+        clearInterval(state.browserPollTimer);
+        await closeBrowserLogin(false);
+        const fb = $('sessionFeedback');
+        fb.className = 'feedback ok';
+        fb.textContent = 'Connecté à Suno avec succès ✔';
+        showToast('Connecté à Suno ✔');
+        await loadStatus();
+        await loadWorkspaces(true);
+        document.querySelector('.tab[data-tab="library"]').click();
+      } else if (st.state === 'idle' || st.state === 'error') {
+        clearInterval(state.browserPollTimer);
+        if (st.state === 'error') showToast(st.message);
+      }
+    } catch {}
+  }, 1000);
+}
+
+async function closeBrowserLogin(sendStop = true) {
+  clearInterval(state.browserPollTimer);
+  state.browserOpen = false;
+  const frame = $('browserVncFrame');
+  try { frame.contentWindow?.postMessage({ type: 'disconnect' }, location.origin); } catch {}
+  frame.src = 'about:blank';
+  $('browserModalBackdrop').classList.add('hidden');
+  if (sendStop) {
+    try { await api('/api/login-browser/stop', { method: 'POST' }); } catch {}
+  }
+}
+
+$('btnOpenBrowserLogin').addEventListener('click', () => openBrowserLogin(false));
+$('btnFreshBrowserLogin').addEventListener('click', () => openBrowserLogin(true));
+$('btnCloseBrowserModal').addEventListener('click', () => closeBrowserLogin(true));
+$('btnCancelBrowserModal').addEventListener('click', () => closeBrowserLogin(true));
+$('btnBrowserSignInUrl').addEventListener('click', async () => {
+  try {
+    await api('/api/login-browser/signin', { method: 'POST' });
+    $('browserVncFrame').contentWindow?.postMessage({ type: 'focus' }, location.origin);
+  } catch {}
+});
+$('btnBrowserPasteToggle').addEventListener('click', () => {
+  const bar = $('browserPasteBar');
+  bar.classList.toggle('hidden');
+  if (!bar.classList.contains('hidden')) $('browserPasteInput').focus();
+});
+$('btnTogglePasteMask').addEventListener('click', () => {
+  const inp = $('browserPasteInput');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+  $('btnTogglePasteMask').textContent = inp.type === 'password' ? 'Voir' : 'Masquer';
+});
+$('btnSendPaste').addEventListener('click', () => {
+  const inp = $('browserPasteInput');
+  const text = inp.value;
+  if (!text) return;
+  $('browserVncFrame').contentWindow?.postMessage({ type: 'paste', text }, location.origin);
+  inp.value = '';
+  $('browserPasteBar').classList.add('hidden');
+  showToast('Texte collé dans le champ actif');
+});
+$('browserPasteInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') $('btnSendPaste').click();
+});
+
+window.addEventListener('beforeunload', () => {
+  if (state.browserOpen) {
+    try { navigator.sendBeacon('/api/login-browser/stop'); } catch {}
+  }
+});
 
 // ---------- Boot ----------
 (async function init() {

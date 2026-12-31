@@ -1,7 +1,7 @@
 # Suno Exporter Docker + MCP
 
 Version conteneurisée de **Suno Exporter** (.NET 10 · ASP.NET Core · `ffmpeg` intégré) dotée :
-- d'une **interface Web Studio** (sombre & clair) d'administration et d'utilisation ;
+- d'une **interface Web Studio** (sombre & clair) d'administration et d'utilisation avec **connexion Suno intégrée** (E-mail/Mot de passe, Google, Apple, Discord, Microsoft + 2FA, ou cookie `__session` en secours) ;
 - d'un **serveur MCP (Model Context Protocol — Streamable HTTP)** sur `/mcp` pour connecter **Hermès** (ou tout autre agent IA) afin d'exporter et convertir automatiquement vos titres Suno en **MP3 taggés ID3v2.3** (pochette + paroles synchronisées `USLT`/`SYLT`) dans un répertoire mappé.
 
 ## Image publique GHCR (mise à jour automatique)
@@ -33,7 +33,7 @@ services:
 ```
 
 Ouvrez ensuite `http://<ip-serveur>:8688` :
-1. Onglet **Administration & MCP** : collez votre cookie `__session` Suno (vérification immédiate auprès de l'API).
+1. Onglet **Administration & MCP** : cliquez sur **🔐 Se connecter à Suno** pour ouvrir le navigateur sécurisé intégré directement dans la page (e-mail/mot de passe, Google, Apple, Discord, Microsoft, 2FA) — la session est capturée automatiquement dès la connexion (l'option avancée par cookie `__session` reste également disponible).
 2. Onglet **Bibliothèque** : parcourez vos espaces, écoutez un aperçu, exportez en M4A ou directement en MP3.
 3. Onglet **Fichiers** : filtrez, écoutez, lisez les paroles `.txt`/`.lrc`, convertissez ou téléchargez vos fichiers.
 

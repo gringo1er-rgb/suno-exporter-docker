@@ -13,7 +13,7 @@
       <div class="brand-text">
         <div class="brand-title">
           <span>Suno Exporter</span>
-          <span class="pill accent-pill" id="versionPill">v1.0.0</span>
+          <span class="pill accent-pill" id="versionPill">v1.1.0</span>
           <span class="pill mcp-pill">MCP</span>
         </div>
         <div class="brand-sub" id="exportFolderHeader">/exports</div>
@@ -112,13 +112,34 @@
             </div>
             <button class="btn danger-outline" id="btnLogout">Déconnecter</button>
           </div>
-          <p class="muted small-text">
-            Connectez-vous sur <strong>suno.com</strong> dans votre navigateur, ouvrez l'inspecteur (F12 → Application/Stockage → Cookies → <code>https://suno.com</code>) et copiez la valeur du cookie <code>__session</code>.
-          </p>
-          <div class="row-gap">
-            <input id="cookieInput" type="password" class="input grow" placeholder="Collez la valeur du cookie __session (ou __session=…)" />
-            <button class="btn accent" id="btnSaveSession">Vérifier &amp; Connecter</button>
+
+          <div id="browserLoginBlock" class="login-cta-box">
+            <div class="provider-pills">
+              <span class="provider-pill">E-mail / Mot de passe</span>
+              <span class="provider-pill">Google</span>
+              <span class="provider-pill">Apple</span>
+              <span class="provider-pill">Discord</span>
+              <span class="provider-pill">Microsoft</span>
+            </div>
+            <p class="muted small-text" style="margin:6px 0 12px">
+              Ouvre un navigateur sécurisé directement dans cette page pour vous connecter à <strong>suno.com</strong>. La session est récupérée automatiquement.
+            </p>
+            <div class="row-gap">
+              <button class="btn accent btn-lg" id="btnOpenBrowserLogin">🔐 Se connecter à Suno</button>
+              <button class="btn" id="btnFreshBrowserLogin" title="Efface le profil navigateur mémorisé pour changer de compte">Changer de compte</button>
+            </div>
           </div>
+
+          <details class="details-box" id="manualCookieDetails">
+            <summary>Option avancée : coller le cookie <code>__session</code> manuellement</summary>
+            <p class="muted small-text" style="margin:8px 0">
+              Connectez-vous sur <strong>suno.com</strong>, ouvrez l'inspecteur (F12 → Application/Stockage → Cookies → <code>https://suno.com</code>) et copiez la valeur du cookie <code>__session</code>.
+            </p>
+            <div class="row-gap">
+              <input id="cookieInput" type="password" class="input grow" placeholder="Collez la valeur du cookie __session (ou __session=…)" />
+              <button class="btn accent" id="btnSaveSession">Vérifier &amp; Connecter</button>
+            </div>
+          </details>
           <div id="sessionFeedback" class="feedback hidden"></div>
         </div>
 
@@ -209,6 +230,39 @@
     </div>
     <audio id="audioPlayer" controls></audio>
     <button class="icon-btn" id="btnClosePlayer" title="Fermer">✕</button>
+  </div>
+
+  <!-- Modal navigateur interactif (connexion Suno E-mail/Mot de passe & OAuth) -->
+  <div class="modal-backdrop hidden" id="browserModalBackdrop">
+    <div class="modal browser-modal card">
+      <div class="modal-head">
+        <div class="browser-head-left">
+          <h3>Connexion à Suno</h3>
+          <span class="pill accent-pill" id="browserStatusPill">Démarrage…</span>
+          <span class="muted small-text mono browser-url" id="browserUrlText"></span>
+        </div>
+        <div class="row-gap">
+          <button class="btn small" id="btnBrowserPasteToggle" title="Coller un mot de passe ou une adresse e-mail dans le champ actif">📋 Coller</button>
+          <button class="btn small" id="btnBrowserSignInUrl" title="Revenir à la page de connexion Suno">↻ Suno</button>
+          <button class="icon-btn" id="btnCloseBrowserModal" title="Fermer le navigateur">✕</button>
+        </div>
+      </div>
+
+      <div class="paste-bar hidden" id="browserPasteBar">
+        <input id="browserPasteInput" type="password" class="input grow" placeholder="Collez ici votre e-mail ou mot de passe, puis cliquez sur Envoyer dans le champ actif…" />
+        <button class="btn small" id="btnTogglePasteMask">Voir</button>
+        <button class="btn accent small" id="btnSendPaste">Envoyer (Ctrl+V)</button>
+      </div>
+
+      <div class="browser-stage" id="browserStage">
+        <iframe id="browserVncFrame" title="Navigateur de connexion Suno"></iframe>
+      </div>
+
+      <div class="browser-footer">
+        <span id="browserStatusMsg" class="muted small-text">Connectez-vous via e-mail/mot de passe, Google, Apple, Discord ou Microsoft. Cette fenêtre se fermera automatiquement dès validation.</span>
+        <button class="btn small danger-outline" id="btnCancelBrowserModal">Annuler</button>
+      </div>
+    </div>
   </div>
 
   <!-- Modal générique (détails piste / visionneuse TXT/LRC) -->

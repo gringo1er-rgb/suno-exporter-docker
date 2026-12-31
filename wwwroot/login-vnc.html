@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Navigateur Suno</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0b0914;
+      color: #f4f1fc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    }
+    #screen {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0b0914;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(11, 9, 20, 0.92);
+      z-index: 10;
+      text-align: center;
+      padding: 20px;
+    }
+    #overlay.hidden { display: none; }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 3px solid rgba(139, 92, 246, 0.25);
+      border-top-color: #8b5cf6;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #overlayText { font-size: 0.94rem; color: #ddd6fe; }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div class="spinner"></div>
+    <div id="overlayText">Connexion au navigateur sécurisé…</div>
+  </div>
+  <div id="screen"></div>
+
+  <script type="module">
+    import RFB from '/novnc/core/rfb.js';
+
+    const screenEl = document.getElementById('screen');
+    const overlayEl = document.getElementById('overlay');
+    const overlayText = document.getElementById('overlayText');
+
+    let rfb = null;
+    let stopped = false;
+    let retryTimer = null;
+
+    function wsUrl() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${location.host}/api/login-browser/ws`;
+    }
+
+    function notify(connected, detail = '') {
+      try { window.parent?.postMessage({ type: 'vnc-state', connected, detail }, '*'); } catch {}
+    }
+
+    function connect() {
+      if (stopped) return;
+      clearTimeout(retryTimer);
+      overlayEl.classList.remove('hidden');
+      overlayText.textContent = 'Connexion au navigateur sécurisé…';
+
+      try {
+        rfb = new RFB(screenEl, wsUrl(), { wsProtocols: ['binary'] });
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.showDotCursor = true;
+        rfb.background = '#0b0914';
+
+        rfb.addEventListener('connect', () => {
+          overlayEl.classList.add('hidden');
+          try { rfb.focus(); } catch {}
+          notify(true);
+        });
+
+        rfb.addEventListener('disconnect', (e) => {
+          rfb = null;
+          notify(false, e?.detail?.clean ? 'clean' : 'unclean');
+          if (!stopped) {
+            overlayEl.classList.remove('hidden');
+            overlayText.textContent = 'Reconnexion au navigateur…';
+            retryTimer = setTimeout(connect, 700);
+          }
+        });
+      } catch (err) {
+        overlayText.textContent = `En attente du navigateur…`;
+        retryTimer = setTimeout(connect, 800);
+      }
+    }
+
+    window.addEventListener('message', (ev) => {
+      if (ev.origin !== location.origin) return;
+      const msg = ev.data || {};
+      if (msg.type === 'disconnect') {
+        stopped = true;
+        clearTimeout(retryTimer);
+        try { rfb?.disconnect(); } catch {}
+      } else if (msg.type === 'paste' && typeof msg.text === 'string' && rfb) {
+        try {
+          rfb.clipboardPasteFrom(msg.text);
+          rfb.focus();
+          // Envoie Ctrl+V pour coller directement dans le champ actif de Chromium
+          setTimeout(() => {
+            if (!rfb) return;
+            rfb.sendKey(0xffe3, 'ControlLeft', true);
+            rfb.sendKey(0x0076, 'KeyV', true);
+            rfb.sendKey(0x0076, 'KeyV', false);
+            rfb.sendKey(0xffe3, 'ControlLeft', false);
+          }, 80);
+        } catch {}
+      } else if (msg.type === 'focus' && rfb) {
+        try { rfb.focus(); } catch {}
+      }
+    });
+
+    window.addEventListener('beforeunload', () => {
+      stopped = true;
+      clearTimeout(retryTimer);
+      try { rfb?.disconnect(); } catch {}
+    });
+
+    connect();
+  </script>
+</body>
+</html>
