@@ -19,6 +19,7 @@ builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 builder.Services.AddSingleton<ExportJobService>();
 builder.Services.AddSingleton<BrowserLoginService>();
 builder.Services.AddSingleton<McpHandler>();
+builder.Services.AddHostedService<SessionKeepAliveService>();
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
     o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
@@ -75,16 +76,26 @@ app.MapGet("/api/status", (ExportJobService jobs) =>
     var session = ClerkAuth.SessionCookie;
     var claims = session != null ? ClerkAuth.DecodeJwt(session) : null;
     var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    var remainingDays = claims is { Exp: > 0 } ? Math.Max(0, (claims.Exp - now) / 86400) : (long?)null;
-    var expired = claims is { Exp: > 0 } && claims.Exp <= now;
+    var persistent = ClerkAuth.HasPersistentClient;
+    var tokenRemainingMinutes = claims is { Exp: > 0 } ? Math.Max(0, (claims.Exp - now) / 60) : (long?)null;
+    var remainingDays = persistent && s.ClerkExpiresAt > now
+        ? Math.Max(0, (s.ClerkExpiresAt - now) / 86400)
+        : (claims is { Exp: > 0 } ? Math.Max(0, (claims.Exp - now) / 86400) : (long?)null);
+    var sessionExpired = claims is { Exp: > 0 } && claims.Exp <= now;
+    var connected = persistent || (session != null && !sessionExpired);
+    var expired = !persistent && sessionExpired;
     var files = jobs.ListFiles();
 
     return Results.Ok(new
     {
-        version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
-        connected = session != null && !expired,
+        version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.2.0",
+        connected,
+        persistentAuth = persistent,
         expired,
+        accountLabel = s.AccountLabel,
         remainingDays,
+        tokenRemainingMinutes,
+        lastRefreshAt = s.LastRefreshAt,
         exportFolder = s.ExportFolder,
         defaultSubdir = s.DefaultSubdir,
         namePattern = s.NamePattern,
@@ -144,8 +155,14 @@ app.MapPost("/api/session", async (SessionRequest req, ExportJobService jobs, Ca
         if (!await SunoApi.VerifySessionAsync(token, timeout.Token))
             return Results.BadRequest(new { error = "Suno n'a pas accepté cette session. Copiez un nouveau cookie __session." });
 
-        Settings.Current.SessionCookie = token;
-        Settings.Current.Save();
+        var claims = ClerkAuth.DecodeJwt(token);
+        var s = Settings.Current;
+        s.SessionCookie = token;
+        if (!string.IsNullOrEmpty(claims?.Sid)) s.ClerkSessionId = claims.Sid;
+        var label = ClerkAuth.FormatAccountLabel(claims);
+        if (!string.IsNullOrEmpty(label)) s.AccountLabel = label;
+        s.LastRefreshAt = DateTimeOffset.UtcNow.ToString("O");
+        s.Save();
         ClerkAuth.Invalidate();
         jobs.InvalidateLibraryCache();
         return Results.Ok(new { ok = true, message = "Session Suno vérifiée et enregistrée." });
@@ -156,9 +173,15 @@ app.MapPost("/api/session", async (SessionRequest req, ExportJobService jobs, Ca
     }
 });
 
+app.MapPost("/api/session/refresh", async (CancellationToken ct) =>
+{
+    var (ok, message) = await ClerkAuth.ForceRefreshAsync(ct);
+    return ok ? Results.Ok(new { ok = true, message }) : Results.BadRequest(new { ok = false, error = message });
+});
+
 app.MapDelete("/api/session", (ExportJobService jobs) =>
 {
-    Settings.Current.SessionCookie = "";
+    Settings.Current.ClearAuth();
     Settings.Current.Save();
     ClerkAuth.Invalidate();
     jobs.InvalidateLibraryCache();

@@ -100,7 +100,7 @@ public class BrowserLoginService : IAsyncDisposable
 
             await StopInternalAsync();
 
-            var previousSession = ClerkAuth.SessionCookie;
+            var previousSession = Settings.Current.HasPersistentClient ? ClerkAuth.SessionCookie : null;
             if (clearProfile && Directory.Exists(ProfileDir))
             {
                 try { Directory.Delete(ProfileDir, recursive: true); } catch { }
@@ -429,11 +429,13 @@ public class BrowserLoginService : IAsyncDisposable
                 }
                 catch { }
 
-                // Lecture des cookies via Storage.getCookies (couvre tous les onglets et popups OAuth)
+                // Lecture des cookies via Storage.getCookies (couvre tous les onglets, popups OAuth et auth.suno.com)
                 string? candidate = null;
+                JsonElement? lastCookiesSnapshot = null;
                 try
                 {
                     var cookiesRes = await CdpCallAsync(ws, nextId++, "Storage.getCookies", null, ct);
+                    lastCookiesSnapshot = cookiesRes;
                     candidate = ExtractValidSunoSessionCookie(cookiesRes);
                 }
                 catch { }
@@ -443,14 +445,15 @@ public class BrowserLoginService : IAsyncDisposable
                 {
                     try
                     {
-                        candidate = await TryGetCookieViaPageTargetAsync(ws, () => nextId++, ct);
+                        (candidate, var pageCookies) = await TryGetCookiesViaPageTargetAsync(ws, () => nextId++, ct);
+                        if (pageCookies != null) lastCookiesSnapshot = pageCookies;
                     }
                     catch { }
                 }
 
                 if (candidate != null && !rejected.Contains(candidate))
                 {
-                    SetStatus("verifying", "Session Suno détectée, vérification auprès de l'API…", activeUrl);
+                    SetStatus("verifying", "Session Suno détectée, vérification et sauvegarde permanente…", activeUrl);
                     try
                     {
                         using var verifyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -458,11 +461,45 @@ public class BrowserLoginService : IAsyncDisposable
                         var ok = await SunoApi.VerifySessionAsync(candidate, verifyCts.Token);
                         if (ok)
                         {
-                            Settings.Current.SessionCookie = candidate;
-                            Settings.Current.Save();
+                            // Laisse 1,5s à Chromium pour finaliser les cookies post-connexion (__client sur auth.suno.com)
+                            await Task.Delay(1500, ct);
+                            try
+                            {
+                                var freshCookies = await CdpCallAsync(ws, nextId++, "Storage.getCookies", null, ct);
+                                if (freshCookies != null) lastCookiesSnapshot = freshCookies;
+                                var latestSession = ExtractValidSunoSessionCookie(freshCookies);
+                                if (!string.IsNullOrEmpty(latestSession)) candidate = latestSession;
+                            }
+                            catch { }
+
+                            var (clerkHost, clerkCookies, clerkExp) = ExtractClerkClientCookies(lastCookiesSnapshot);
+                            var claims = ClerkAuth.DecodeJwt(candidate);
+                            var s = Settings.Current;
+                            s.SessionCookie = candidate;
+                            if (clerkCookies.Count > 0)
+                            {
+                                s.ClerkCookies = clerkCookies;
+                                s.ClerkHost = clerkHost;
+                                s.ClerkExpiresAt = clerkExp;
+                            }
+                            if (!string.IsNullOrEmpty(claims?.Sid))
+                                s.ClerkSessionId = claims.Sid;
+                            var label = ClerkAuth.FormatAccountLabel(claims);
+                            if (!string.IsNullOrEmpty(label))
+                                s.AccountLabel = label;
+                            s.LastRefreshAt = DateTimeOffset.UtcNow.ToString("O");
+                            s.Save();
+
                             ClerkAuth.Invalidate();
                             _jobs.InvalidateLibraryCache();
-                            SetStatus("connected", "Connecté à Suno ! Fermeture du navigateur…");
+
+                            // Fermeture propre de Chromium via CDP Browser.close pour flusher SQLite (/data/browser-profile)
+                            try { await CdpCallAsync(ws, nextId++, "Browser.close", null, ct); } catch { }
+                            try { browserProc.WaitForExit(4000); } catch { }
+
+                            SetStatus("connected", clerkCookies.Count > 0
+                                ? "Connecté à Suno avec renouvellement automatique permanent !"
+                                : "Connecté à Suno ! Fermeture du navigateur…");
                             await SafeStopAfterMonitorAsync();
                             return;
                         }
@@ -545,13 +582,52 @@ public class BrowserLoginService : IAsyncDisposable
         return null;
     }
 
-    private static async Task<string?> TryGetCookieViaPageTargetAsync(ClientWebSocket ws, Func<int> nextId, CancellationToken ct)
+    private static (string Host, Dictionary<string, string> Cookies, long ExpiresAt) ExtractClerkClientCookies(JsonElement? result)
+    {
+        var cookies = new Dictionary<string, string>(StringComparer.Ordinal);
+        var host = "auth.suno.com";
+        long maxExp = 0;
+
+        if (result is not { ValueKind: JsonValueKind.Object } root) return (host, cookies, maxExp);
+        if (!root.TryGetProperty("cookies", out var arr) || arr.ValueKind != JsonValueKind.Array) return (host, cookies, maxExp);
+
+        foreach (var c in arr.EnumerateArray())
+        {
+            var domain = (c.TryGetProperty("domain", out var d) ? d.GetString() ?? "" : "").TrimStart('.');
+            var isAuthHost = domain.Equals("auth.suno.com", StringComparison.OrdinalIgnoreCase)
+                || domain.Equals("clerk.suno.com", StringComparison.OrdinalIgnoreCase);
+            if (!isAuthHost) continue;
+
+            var name = c.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+            var val = c.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "";
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(val)) continue;
+
+            var keep = (name.StartsWith("__client", StringComparison.Ordinal) && !name.StartsWith("__client_uat", StringComparison.Ordinal))
+                || name.Equals("sessionid", StringComparison.OrdinalIgnoreCase);
+            if (!keep) continue;
+
+            cookies[name] = val;
+            if (domain.Equals("auth.suno.com", StringComparison.OrdinalIgnoreCase))
+                host = "auth.suno.com";
+            else if (cookies.Count == 1)
+                host = domain;
+
+            if (name.StartsWith("__client", StringComparison.Ordinal)
+                && c.TryGetProperty("expires", out var expEl)
+                && expEl.TryGetDouble(out var expDouble) && expDouble > maxExp)
+                maxExp = (long)expDouble;
+        }
+
+        return (host, cookies, maxExp);
+    }
+
+    private static async Task<(string? Session, JsonElement? Cookies)> TryGetCookiesViaPageTargetAsync(ClientWebSocket ws, Func<int> nextId, CancellationToken ct)
     {
         var targets = await CdpCallAsync(ws, nextId(), "Target.getTargets", null, ct);
         if (targets is not { ValueKind: JsonValueKind.Object } root
             || !root.TryGetProperty("targetInfos", out var arr)
             || arr.ValueKind != JsonValueKind.Array)
-            return null;
+            return (null, null);
 
         foreach (var t in arr.EnumerateArray())
         {
@@ -569,16 +645,16 @@ public class BrowserLoginService : IAsyncDisposable
             try
             {
                 var cookies = await CdpCallAsync(ws, nextId(), "Network.getCookies",
-                    new { urls = new[] { "https://suno.com", "https://clerk.suno.com" } }, ct, sessionId);
+                    new { urls = new[] { "https://suno.com", "https://auth.suno.com", "https://clerk.suno.com" } }, ct, sessionId);
                 var found = ExtractValidSunoSessionCookie(cookies);
-                if (found != null) return found;
+                if (found != null) return (found, cookies);
             }
             finally
             {
                 try { await CdpCallAsync(ws, nextId(), "Target.detachFromTarget", new { sessionId }, ct); } catch { }
             }
         }
-        return null;
+        return (null, null);
     }
 
     private static async Task<JsonElement?> CdpCallAsync(
@@ -669,7 +745,8 @@ public class BrowserLoginService : IAsyncDisposable
         _sessionCts?.Dispose();
         _sessionCts = null;
 
-        KillProcess(ref _browser);
+        // Arrêt gracieux de Chromium en premier (SIGTERM) pour qu'il sauvegarde ses cookies SQLite sur /data/browser-profile
+        GracefulStopBrowser(ref _browser);
         KillProcess(ref _vnc);
         KillProcess(ref _wm);
         KillProcess(ref _xvfb);
@@ -683,6 +760,42 @@ public class BrowserLoginService : IAsyncDisposable
             try { await Task.WhenAny(_monitorTask, Task.Delay(1500)); } catch { }
         }
         _monitorTask = null;
+    }
+
+    private static void GracefulStopBrowser(ref Process? proc)
+    {
+        if (proc == null) return;
+        try
+        {
+            if (!proc.HasExited)
+            {
+                // Envoie SIGTERM sous Linux pour permettre à Chromium de flusher Cookies & Local Storage
+                if (!OperatingSystem.IsWindows())
+                {
+                    try
+                    {
+                        using var term = Process.Start(new ProcessStartInfo("/bin/kill", $"-TERM {proc.Id}")
+                        {
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                        });
+                        term?.WaitForExit(1000);
+                    }
+                    catch { }
+                }
+                if (!proc.WaitForExit(4500))
+                {
+                    proc.Kill(entireProcessTree: true);
+                    proc.WaitForExit(2000);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            try { proc.Dispose(); } catch { }
+            proc = null;
+        }
     }
 
     private static void KillProcess(ref Process? proc)

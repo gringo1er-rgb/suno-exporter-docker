@@ -294,7 +294,7 @@ public class McpHandler
                     {
                         protocolVersion = clientProto,
                         capabilities = new { tools = new { listChanged = false } },
-                        serverInfo = new { name = "suno-exporter-mcp", version = "1.0.0" },
+                        serverInfo = new { name = "suno-exporter-mcp", version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.2.0" },
                         instructions = "Serveur MCP Suno Exporter. Utilise suno_status pour vérifier la session, suno_list_clips pour trouver des pistes, et suno_export_to_mp3 pour exporter et convertir directement en MP3 taggé ID3v2.3 dans le répertoire mappé."
                     });
                 }
@@ -349,21 +349,32 @@ public class McpHandler
             {
                 case "suno_status":
                 {
+                    var s = Settings.Current;
                     var session = ClerkAuth.SessionCookie;
                     var claims = session != null ? ClerkAuth.DecodeJwt(session) : null;
                     var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    var remainingDays = claims is { Exp: > 0 } ? Math.Max(0, (claims.Exp - now) / 86400) : (long?)null;
-                    var expired = claims is { Exp: > 0 } && claims.Exp <= now;
+                    var persistent = ClerkAuth.HasPersistentClient;
+                    var tokenRemainingMinutes = claims is { Exp: > 0 } ? Math.Max(0, (claims.Exp - now) / 60) : (long?)null;
+                    var remainingDays = persistent && s.ClerkExpiresAt > now
+                        ? Math.Max(0, (s.ClerkExpiresAt - now) / 86400)
+                        : (claims is { Exp: > 0 } ? Math.Max(0, (claims.Exp - now) / 86400) : (long?)null);
+                    var sessionExpired = claims is { Exp: > 0 } && claims.Exp <= now;
+                    var connected = persistent || (session != null && !sessionExpired);
+                    var expired = !persistent && sessionExpired;
                     var files = _jobs.ListFiles();
                     return (true, new
                     {
-                        connected = session != null && !expired,
+                        connected,
+                        persistentAuth = persistent,
                         expired,
+                        accountLabel = s.AccountLabel,
                         remainingDays,
-                        exportFolder = Settings.Current.ExportFolder,
-                        defaultSubdir = Settings.Current.DefaultSubdir,
-                        namePattern = Settings.Current.NamePattern,
-                        deleteSourcesAfterConvert = Settings.Current.DeleteSourcesAfterConvert,
+                        tokenRemainingMinutes,
+                        lastRefreshAt = s.LastRefreshAt,
+                        exportFolder = s.ExportFolder,
+                        defaultSubdir = s.DefaultSubdir,
+                        namePattern = s.NamePattern,
+                        deleteSourcesAfterConvert = s.DeleteSourcesAfterConvert,
                         fileCount = files.Count,
                         mp3Count = files.Count(f => f.Extension == ".mp3"),
                         convertibleCount = files.Count(f => f.Convertible),

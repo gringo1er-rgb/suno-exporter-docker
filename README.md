@@ -33,7 +33,7 @@ services:
 ```
 
 Ouvrez ensuite `http://<ip-serveur>:8688` :
-1. Onglet **Administration & MCP** : cliquez sur **🔐 Se connecter à Suno** pour ouvrir le navigateur sécurisé intégré directement dans la page (e-mail/mot de passe, Google, Apple, Discord, Microsoft, 2FA) — la session est capturée automatiquement dès la connexion (l'option avancée par cookie `__session` reste également disponible).
+1. Onglet **Administration & MCP** : cliquez sur **🔐 Se connecter à Suno** pour ouvrir le navigateur sécurisé intégré directement dans la page (e-mail/mot de passe, Google, Apple, Discord, Microsoft, 2FA). La session permanente (`__client` sur `auth.suno.com`, valide ~365 jours) est capturée et renouvelée automatiquement en arrière-plan toutes les 20 minutes par Suno Exporter, et le profil Chromium est fermé proprement pour mémoriser votre compte (l'option avancée par cookie `__session` reste également disponible).
 2. Onglet **Bibliothèque** : parcourez vos espaces, écoutez un aperçu, exportez en M4A ou directement en MP3.
 3. Onglet **Fichiers** : filtrez, écoutez, lisez les paroles `.txt`/`.lrc`, convertissez ou téléchargez vos fichiers.
 

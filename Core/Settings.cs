@@ -7,6 +7,12 @@ namespace SunoExporter;
 public class Settings
 {
     public string SessionCookie { get; set; } = "";
+    public Dictionary<string, string> ClerkCookies { get; set; } = new(StringComparer.Ordinal);
+    public string ClerkHost { get; set; } = "auth.suno.com";
+    public string ClerkSessionId { get; set; } = "";
+    public long ClerkExpiresAt { get; set; } = 0;
+    public string AccountLabel { get; set; } = "";
+    public string LastRefreshAt { get; set; } = "";
     public string DeviceId { get; set; } = Guid.NewGuid().ToString();
     public string ExportFolder { get; set; } = DefaultExportFolder();
     public string DefaultSubdir { get; set; } = "";
@@ -48,6 +54,31 @@ public class Settings
     public static bool IsMcpTokenFromEnv =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SUNO_MCP_TOKEN"));
 
+    public bool HasPersistentClient
+    {
+        get
+        {
+            if (ClerkCookies == null || ClerkCookies.Count == 0) return false;
+            var hasClient = ClerkCookies.Any(kv =>
+                kv.Key.StartsWith("__client", StringComparison.Ordinal)
+                && !kv.Key.StartsWith("__client_uat", StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(kv.Value));
+            if (!hasClient) return false;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return ClerkExpiresAt == 0 || ClerkExpiresAt > now;
+        }
+    }
+
+    public void ClearAuth()
+    {
+        SessionCookie = "";
+        ClerkCookies = new(StringComparer.Ordinal);
+        ClerkSessionId = "";
+        ClerkExpiresAt = 0;
+        AccountLabel = "";
+        LastRefreshAt = "";
+    }
+
     public static Settings Current
     {
         get
@@ -66,6 +97,16 @@ public class Settings
                 catch { loaded = new(); }
 
                 var changed = false;
+                if (loaded.ClerkCookies == null)
+                {
+                    loaded.ClerkCookies = new(StringComparer.Ordinal);
+                    changed = true;
+                }
+                if (string.IsNullOrWhiteSpace(loaded.ClerkHost))
+                {
+                    loaded.ClerkHost = "auth.suno.com";
+                    changed = true;
+                }
                 var envExport = Environment.GetEnvironmentVariable("SUNO_EXPORT_DIR");
                 if (!string.IsNullOrWhiteSpace(envExport) && loaded.ExportFolder != envExport)
                 {

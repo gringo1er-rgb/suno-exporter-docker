@@ -97,17 +97,42 @@ async function loadStatus() {
 
     const dot = $('statusDot');
     dot.className = 'dot ' + (st.connected ? 'ok' : st.expired ? 'warn' : 'err');
-    $('headerStatusText').textContent = st.connected
-      ? `Connecté${st.remainingDays != null ? ` (${st.remainingDays}j)` : ''}`
-      : st.expired ? 'Session expirée' : 'Non connecté';
+    if (st.connected) {
+      if (st.persistentAuth) {
+        $('headerStatusText').textContent = st.remainingDays != null && st.remainingDays > 0
+          ? `Connecté (auto · ${st.remainingDays}j)`
+          : 'Connecté (auto)';
+      } else {
+        $('headerStatusText').textContent = st.tokenRemainingMinutes != null
+          ? `Connecté (${st.tokenRemainingMinutes} min)`
+          : 'Connecté';
+      }
+    } else {
+      $('headerStatusText').textContent = st.expired ? 'Session expirée' : 'Non connecté';
+    }
 
-    $('adminSessionStatus').textContent = st.connected
-      ? `Connecté à Suno${st.remainingDays != null ? ` · Session valide encore ${st.remainingDays} jour(s)` : ''}`
-      : st.expired ? 'Session expirée — reconnectez-vous à Suno' : 'Aucune session Suno enregistrée';
+    if (st.connected) {
+      const acct = st.accountLabel ? `${st.accountLabel} · ` : '';
+      if (st.persistentAuth) {
+        const daysPart = st.remainingDays != null && st.remainingDays > 0 ? ` (${st.remainingDays}j)` : '';
+        const tokPart = st.tokenRemainingMinutes != null ? ` · Jeton actif : ${st.tokenRemainingMinutes} min` : '';
+        $('adminSessionStatus').textContent = `${acct}Renouvellement auto actif${daysPart}${tokPart}`;
+      } else {
+        const tokPart = st.tokenRemainingMinutes != null ? ` · Jeton temporaire (${st.tokenRemainingMinutes} min) — reconnectez-vous via le navigateur pour activer le renouvellement auto` : '';
+        $('adminSessionStatus').textContent = `${acct}Connecté à Suno${tokPart}`;
+      }
+    } else {
+      $('adminSessionStatus').textContent = st.expired
+        ? 'Session expirée — reconnectez-vous à Suno'
+        : 'Aucune session Suno enregistrée';
+    }
 
+    $('btnRefreshSession').classList.toggle('hidden', !st.persistentAuth);
     $('browserLoginBlock').classList.toggle('hidden', !state.browserLoginAvailable);
     if (!state.browserLoginAvailable) $('manualCookieDetails').open = true;
-    $('btnOpenBrowserLogin').textContent = st.connected ? '🔐 Reconnecter Suno' : '🔐 Se connecter à Suno';
+    $('btnOpenBrowserLogin').textContent = st.connected
+      ? (st.persistentAuth ? '🔐 Ouvrir le navigateur Suno' : '🔐 Activer la connexion permanente')
+      : '🔐 Se connecter à Suno';
 
     $('btnLogout').disabled = !st.connected && !st.expired;
     $('patternSelect').value = st.namePattern || 'title_artist';
@@ -463,6 +488,20 @@ $('btnSaveSession').addEventListener('click', async () => {
   } catch (e) {
     fb.className = 'feedback err';
     fb.textContent = e.message;
+  }
+});
+
+$('btnRefreshSession').addEventListener('click', async () => {
+  const btn = $('btnRefreshSession');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/session/refresh', { method: 'POST' });
+    showToast(res.message || 'Session renouvelée ✔');
+    await loadStatus();
+  } catch (e) {
+    showToast(`Erreur : ${e.message}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
