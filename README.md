@@ -1,4 +1,13 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="Suno Exporter — Docker, Web Studio & MCP Server" width="100%" />
+</p>
+
 # Suno Exporter Docker + MCP
+
+[![GHCR](https://img.shields.io/badge/GHCR-ghcr.io%2Fgringo1er--rgb%2Fsuno--exporter--docker-7c3aed?logo=docker&logoColor=white)](https://github.com/gringo1er-rgb/suno-exporter-docker/pkgs/container/suno-exporter-docker)
+[![Release](https://img.shields.io/github/v/release/gringo1er-rgb/suno-exporter-docker?color=ec4899)](https://github.com/gringo1er-rgb/suno-exporter-docker/releases)
+[![Platforms](https://img.shields.io/badge/platforms-linux%2Famd64%20%7C%20linux%2Farm64-0284c7)](https://github.com/gringo1er-rgb/suno-exporter-docker/actions)
+[![License: MIT](https://img.shields.io/badge/license-MIT-10b981)](https://github.com/gringo1er-rgb/suno-exporter-docker)
 
 Version conteneurisée de **Suno Exporter** (.NET 10 · ASP.NET Core · `ffmpeg` intégré) dotée :
 - d'une **interface Web Studio** (sombre & clair) d'administration et d'utilisation avec **connexion Suno intégrée** (E-mail/Mot de passe, Google, Apple, Discord, Microsoft + 2FA, ou cookie `__session` en secours) ;
