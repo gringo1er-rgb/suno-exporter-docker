@@ -4,6 +4,7 @@ data/
 exports/
 .git/
 .github/
+assets/
 tests/
 *.user
 .DS_Store
