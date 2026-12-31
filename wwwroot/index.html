@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Suno Exporter — Docker &amp; MCP</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">♪</div>
+      <div class="brand-text">
+        <div class="brand-title">
+          <span>Suno Exporter</span>
+          <span class="pill accent-pill" id="versionPill">v1.0.0</span>
+          <span class="pill mcp-pill">MCP</span>
+        </div>
+        <div class="brand-sub" id="exportFolderHeader">/exports</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="chip-btn" id="btnHeaderStatus" title="Statut de la session Suno">
+        <span class="dot" id="statusDot"></span>
+        <span id="headerStatusText">Vérification…</span>
+      </button>
+      <button class="icon-btn" id="btnThemeToggle" title="Basculer Sombre / Clair">☀</button>
+    </div>
+  </header>
+
+  <div class="job-banner hidden" id="jobBanner">
+    <div class="job-banner-row">
+      <div>
+        <strong id="jobBannerMsg">Traitement en cours…</strong>
+        <span class="muted" id="jobBannerCount"></span>
+      </div>
+      <button class="btn small" id="btnCancelJob">Annuler</button>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill" id="jobProgressFill"></div>
+    </div>
+  </div>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="library">Bibliothèque</button>
+    <button class="tab" data-tab="files" id="tabFilesBtn">Fichiers</button>
+    <button class="tab" data-tab="admin">Administration &amp; MCP</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: BIBLIOTHÈQUE -->
+    <section class="panel active" id="panel-library">
+      <div class="card toolbar">
+        <select id="workspaceSelect" class="input select-ws">
+          <option value="">Tous les espaces</option>
+        </select>
+        <input id="searchInput" class="input search-input" type="search" placeholder="Rechercher titre, artiste, tags, modèle…" />
+        <button class="icon-btn" id="btnReloadLib" title="Actualiser la bibliothèque">↻</button>
+        <button class="btn" id="btnSelectAllClips">Tout / Rien</button>
+        <button class="btn" id="btnExportM4a" disabled>M4A (0)</button>
+        <button class="btn accent" id="btnExportMp3" disabled>Exporter en MP3 (0)</button>
+      </div>
+      <div class="status-strip">
+        <span id="libStatus" class="muted">Chargement…</span>
+        <div class="subdir-inline">
+          <label for="exportSubdirInput" class="muted">Sous-dossier :</label>
+          <input id="exportSubdirInput" class="input small-input" placeholder="(racine /exports)" />
+        </div>
+      </div>
+      <div id="clipList" class="list"></div>
+    </section>
+
+    <!-- TAB 2: FICHIERS -->
+    <section class="panel" id="panel-files">
+      <div class="card toolbar-col">
+        <div class="toolbar-row">
+          <div class="folder-line">
+            <span>📁</span>
+            <select id="subdirSelect" class="input">
+              <option value="">/exports (racine)</option>
+            </select>
+          </div>
+          <div class="toolbar-right">
+            <button class="icon-btn" id="btnRefreshFiles" title="Actualiser">↻</button>
+            <button class="btn" id="btnSelectAllFiles">Tout / Rien</button>
+            <button class="btn accent" id="btnConvertSelected" disabled>Convertir en MP3 (0)</button>
+          </div>
+        </div>
+        <div class="toolbar-row">
+          <div class="chips" id="fileFilterChips">
+            <button class="chip active" data-filter="all">Tous</button>
+            <button class="chip" data-filter="sources">À convertir</button>
+            <button class="chip" data-filter="mp3">MP3</button>
+            <button class="chip" data-filter="lyrics">Paroles</button>
+          </div>
+          <span id="filesStatus" class="muted"></span>
+        </div>
+      </div>
+      <div id="fileList" class="list"></div>
+    </section>
+
+    <!-- TAB 3: ADMINISTRATION & MCP -->
+    <section class="panel" id="panel-admin">
+      <div class="admin-grid">
+        <!-- Session Suno -->
+        <div class="card">
+          <div class="card-head">
+            <div class="avatar">♫</div>
+            <div>
+              <h2>Compte Suno</h2>
+              <div id="adminSessionStatus" class="muted">Chargement…</div>
+            </div>
+            <button class="btn danger-outline" id="btnLogout">Déconnecter</button>
+          </div>
+          <p class="muted small-text">
+            Connectez-vous sur <strong>suno.com</strong> dans votre navigateur, ouvrez l'inspecteur (F12 → Application/Stockage → Cookies → <code>https://suno.com</code>) et copiez la valeur du cookie <code>__session</code>.
+          </p>
+          <div class="row-gap">
+            <input id="cookieInput" type="password" class="input grow" placeholder="Collez la valeur du cookie __session (ou __session=…)" />
+            <button class="btn accent" id="btnSaveSession">Vérifier &amp; Connecter</button>
+          </div>
+          <div id="sessionFeedback" class="feedback hidden"></div>
+        </div>
+
+        <!-- MCP & Hermès -->
+        <div class="card">
+          <div class="card-head">
+            <div class="avatar mcp-avatar">⚡</div>
+            <div>
+              <h2>Serveur MCP (Hermès / IA)</h2>
+              <div class="muted">Streamable HTTP JSON-RPC 2.0 · 9 outils Suno</div>
+            </div>
+          </div>
+          <div class="field-group">
+            <label>Endpoint MCP</label>
+            <div class="row-gap">
+              <input id="mcpEndpoint" class="input grow mono" readonly />
+              <button class="btn" id="btnCopyEndpoint">Copier</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label>Jeton Bearer MCP</label>
+            <div class="row-gap">
+              <input id="mcpToken" type="password" class="input grow mono" readonly />
+              <button class="btn" id="btnToggleToken">Voir</button>
+              <button class="btn" id="btnCopyToken">Copier</button>
+              <button class="btn" id="btnRotateToken">Régénérer</button>
+            </div>
+          </div>
+          <details class="details-box">
+            <summary>Configuration YAML pour Hermès (<code>~/.hermes/config.yaml</code>)</summary>
+            <pre id="hermesYaml" class="code-block"></pre>
+            <button class="btn small" id="btnCopyYaml">Copier le bloc YAML</button>
+          </details>
+          <details class="details-box">
+            <summary>Outils MCP exposés (<span id="mcpToolCount">9</span>)</summary>
+            <ul id="mcpToolsList" class="tools-list"></ul>
+          </details>
+        </div>
+
+        <!-- Réglages Export -->
+        <div class="card">
+          <h2>Réglages d'export &amp; conversion</h2>
+          <div class="field-group">
+            <label for="patternSelect">Nom des fichiers exportés</label>
+            <div class="row-gap">
+              <select id="patternSelect" class="input">
+                <option value="title_artist">Titre - Artiste</option>
+                <option value="title">Titre seul</option>
+                <option value="artist_title">Artiste - Titre</option>
+              </select>
+              <span id="patternPreview" class="accent-text small-text"></span>
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="defaultSubdirInput">Sous-dossier d'export par défaut (dans <code>/exports</code>)</label>
+            <input id="defaultSubdirInput" class="input" placeholder="Laisser vide pour la racine /exports" />
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="deleteSourcesCheck" />
+            <span>Supprimer automatiquement les <code>.m4a</code> et <code>.txt</code> après une conversion MP3 réussie</span>
+          </label>
+          <div class="row-gap" style="margin-top:12px">
+            <button class="btn accent" id="btnSaveSettings">Enregistrer les réglages</button>
+            <span id="settingsFeedback" class="muted small-text"></span>
+          </div>
+        </div>
+
+        <!-- Historique des tâches -->
+        <div class="card">
+          <div class="card-head-simple">
+            <h2>Historique des tâches</h2>
+            <button class="btn small" id="btnRefreshJobs">Actualiser</button>
+          </div>
+          <div id="jobsHistory" class="history-list">
+            <div class="muted small-text">Aucune tâche récente.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mini-lecteur persistant -->
+  <div class="mini-player hidden" id="miniPlayer">
+    <div class="mini-art" id="miniArt">♪</div>
+    <div class="mini-meta">
+      <div class="mini-title" id="miniTitle">Aperçu</div>
+      <div class="mini-sub muted" id="miniSub"></div>
+    </div>
+    <audio id="audioPlayer" controls></audio>
+    <button class="icon-btn" id="btnClosePlayer" title="Fermer">✕</button>
+  </div>
+
+  <!-- Modal générique (détails piste / visionneuse TXT/LRC) -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal card">
+      <div class="modal-head">
+        <h3 id="modalTitle">Détails</h3>
+        <button class="icon-btn" id="btnCloseModal">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalActions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

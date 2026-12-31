@@ -1,0 +1,20 @@
+services:
+  suno-exporter:
+    image: ghcr.io/gringo1er-rgb/suno-exporter-docker:latest
+    container_name: suno-exporter
+    restart: unless-stopped
+    ports:
+      - "8688:8688"
+    environment:
+      - PORT=8688
+      - SUNO_DATA_DIR=/data
+      - SUNO_EXPORT_DIR=/exports
+      - TZ=Europe/Paris
+      # Optionnel : fixer le jeton MCP via variable d'env (sinon généré auto dans /data/settings.json)
+      # - SUNO_MCP_TOKEN=votre_jeton_secret
+      # Optionnel : rafraîchir automatiquement la bibliothèque Jellyfin après export MP3
+      # - JELLYFIN_URL=http://jellyfin:8096
+      # - JELLYFIN_API_KEY=votre_cle_jellyfin
+    volumes:
+      - ./data:/data
+      - ./exports:/exports
