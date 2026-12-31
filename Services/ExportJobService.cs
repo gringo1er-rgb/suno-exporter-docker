@@ -30,10 +30,12 @@ public class ExportJobService
 {
     private readonly SunoApi _api = new();
     private readonly SemaphoreSlim _jobLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, List<SunoApi.Clip>> _clipsCache = new();
+    private readonly ConcurrentDictionary<string, (List<SunoApi.Clip> Clips, DateTimeOffset LoadedAt)> _clipsCache = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _workspaceLocks = new();
     private readonly ConcurrentDictionary<string, SunoApi.Clip> _clipById = new();
     private List<SunoApi.Workspace> _workspacesCache = new();
     private DateTimeOffset _workspacesLoadedAt = DateTimeOffset.MinValue;
+    private static readonly TimeSpan ClipsCacheTtl = TimeSpan.FromMinutes(15);
 
     private readonly object _stateLock = new();
     private JobRecord? _currentJob;
@@ -118,24 +120,54 @@ public class ExportJobService
 
     public async Task<List<SunoApi.Clip>> GetWorkspaceClipsAsync(string workspaceId, bool refresh = false, CancellationToken ct = default)
     {
-        if (!refresh && _clipsCache.TryGetValue(workspaceId, out var cached))
-            return cached;
+        if (!refresh && _clipsCache.TryGetValue(workspaceId, out var cached)
+            && DateTimeOffset.UtcNow - cached.LoadedAt < ClipsCacheTtl)
+            return cached.Clips;
 
-        var list = new List<SunoApi.Clip>();
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        await foreach (var batch in WorkspaceFeed.ReadAsync((cursor, token) => _api.FeedPageAsync(workspaceId, cursor, token), ct))
+        var wsLock = _workspaceLocks.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await wsLock.WaitAsync(ct);
+        try
         {
-            foreach (var clip in batch)
+            // Double-check après acquisition du verrou (évite les rafales parallèles sur le même workspace)
+            if (!refresh && _clipsCache.TryGetValue(workspaceId, out cached)
+                && DateTimeOffset.UtcNow - cached.LoadedAt < ClipsCacheTtl)
+                return cached.Clips;
+
+            var list = new List<SunoApi.Clip>();
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var partial = false;
+            try
             {
-                if (known.Add(clip.Id))
+                await foreach (var batch in WorkspaceFeed.ReadAsync(
+                    (cursor, token) => _api.FeedPageAsync(workspaceId, cursor, token),
+                    ct,
+                    pageDelay: TimeSpan.FromMilliseconds(220)))
                 {
-                    list.Add(clip);
-                    _clipById[clip.Id] = clip;
+                    foreach (var clip in batch)
+                    {
+                        if (known.Add(clip.Id))
+                        {
+                            list.Add(clip);
+                            _clipById[clip.Id] = clip;
+                        }
+                    }
                 }
             }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests && list.Count > 0)
+            {
+                // Si Suno limite malgré les 6 tentatives de backoff, on conserve les pistes déjà chargées
+                partial = true;
+            }
+
+            // Un résultat partiel n'est gardé en cache que 2 minutes afin de pouvoir compléter plus tard
+            var stamp = partial ? DateTimeOffset.UtcNow - ClipsCacheTtl + TimeSpan.FromMinutes(2) : DateTimeOffset.UtcNow;
+            _clipsCache[workspaceId] = (list, stamp);
+            return list;
         }
-        _clipsCache[workspaceId] = list;
-        return list;
+        finally
+        {
+            wsLock.Release();
+        }
     }
 
     public async Task<List<SunoApi.Clip>> SearchClipsAsync(string? workspaceId, string? query, int limit = 50, bool refresh = false, CancellationToken ct = default)
@@ -174,7 +206,7 @@ public class ExportJobService
                 c.Id.Equals(q, StringComparison.OrdinalIgnoreCase));
         }
 
-        return filtered.Take(Math.Clamp(limit, 1, 500)).ToList();
+        return filtered.Take(Math.Clamp(limit, 1, 3000)).ToList();
     }
 
     public async Task<SunoApi.Clip?> GetClipAsync(string clipId)

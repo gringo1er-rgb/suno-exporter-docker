@@ -182,20 +182,32 @@ async function loadWorkspaces(refresh = false) {
   }
 }
 
+let clipsAbort = null;
+
 async function loadClips(refresh = false) {
   if (!state.connected) return;
+  if (clipsAbort) clipsAbort.abort();
+  clipsAbort = new AbortController();
+  const signal = clipsAbort.signal;
+
   const wsId = $('workspaceSelect').value;
   const q = $('searchInput').value.trim();
-  $('libStatus').textContent = 'Chargement des pistes…';
+  const ws = state.workspaces.find((w) => w.id === wsId);
+  $('libStatus').textContent = ws && ws.clipCount > 200
+    ? `Chargement de ${ws.clipCount} pistes (anti-saturation Suno actif)…`
+    : 'Chargement des pistes…';
   try {
-    const params = new URLSearchParams({ limit: '300', refresh: String(refresh) });
+    const params = new URLSearchParams({ limit: '500', refresh: String(refresh) });
     if (wsId) params.set('workspaceId', wsId);
     if (q) params.set('query', q);
-    const clips = await api(`/api/clips?${params}`);
+    const clips = await api(`/api/clips?${params}`, { signal });
     state.clips = clips;
-    $('libStatus').textContent = `${clips.length} piste(s) affichée(s)`;
+    $('libStatus').textContent = ws && ws.clipCount > clips.length && !q
+      ? `${clips.length} piste(s) affichée(s) sur ${ws.clipCount} (utilisez la recherche pour filtrer tout l'espace)`
+      : `${clips.length} piste(s) affichée(s)`;
     renderClips();
   } catch (e) {
+    if (e.name === 'AbortError') return;
     $('libStatus').textContent = `Erreur : ${e.message}`;
   }
 }

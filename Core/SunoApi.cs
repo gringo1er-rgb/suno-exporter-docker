@@ -37,23 +37,80 @@ public class SunoApi
     private static async Task<JsonElement> Request(string path, string? body = null,
         string? explicitToken = null, CancellationToken cancellationToken = default)
     {
-        var token = explicitToken ?? await ClerkAuth.AccessTokenAsync(cancellationToken)
-            ?? throw new SunoException("Non connecté à Suno");
-        using var req = new HttpRequestMessage(body != null ? HttpMethod.Post : HttpMethod.Get, ApiBase + path);
-        req.Headers.Add("User-Agent", Ua);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
-        req.Headers.Referrer = new Uri("https://suno.com/");
-        req.Headers.TryAddWithoutValidation("Origin", "https://suno.com");
-        req.Headers.TryAddWithoutValidation("device-id", Settings.Current.DeviceId);
-        req.Headers.TryAddWithoutValidation("browser-token", BrowserToken());
-        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
-        if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-        using var resp = await Http.SendAsync(req, cancellationToken);
-        if (!resp.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} sur {path}", null, resp.StatusCode);
-        var text = await resp.Content.ReadAsStringAsync(cancellationToken);
-        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
-        return doc.RootElement.Clone();
+        const int maxRetries = 6;
+        var refreshedAuth = false;
+
+        for (int attempt = 0; attempt <= maxRetries; attempt++)
+        {
+            var token = explicitToken ?? await ClerkAuth.AccessTokenAsync(cancellationToken)
+                ?? throw new SunoException("Non connecté à Suno");
+
+            using var req = new HttpRequestMessage(body != null ? HttpMethod.Post : HttpMethod.Get, ApiBase + path);
+            req.Headers.Add("User-Agent", Ua);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
+            req.Headers.Referrer = new Uri("https://suno.com/");
+            req.Headers.TryAddWithoutValidation("Origin", "https://suno.com");
+            req.Headers.TryAddWithoutValidation("device-id", Settings.Current.DeviceId);
+            req.Headers.TryAddWithoutValidation("browser-token", BrowserToken());
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+            if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+            using var resp = await Http.SendAsync(req, cancellationToken);
+
+            // Si 401 avec jeton géré et cookie persistant __client, tente un renouvellement silencieux unique
+            if (resp.StatusCode == HttpStatusCode.Unauthorized && explicitToken == null && !refreshedAuth && ClerkAuth.HasPersistentClient)
+            {
+                refreshedAuth = true;
+                var (ok, _) = await ClerkAuth.ForceRefreshAsync(cancellationToken);
+                if (ok) continue;
+            }
+
+            // Gestion du rate-limit Suno (HTTP 429) et des erreurs passerelle transitoires (502/503/504)
+            var statusInt = (int)resp.StatusCode;
+            var retryable = resp.StatusCode == HttpStatusCode.TooManyRequests
+                || statusInt is 502 or 503 or 504;
+            if (retryable && attempt < maxRetries)
+            {
+                var delay = ComputeRetryDelay(resp, attempt);
+                await Task.Delay(delay, cancellationToken);
+                continue;
+            }
+
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {statusInt} sur {path}", null, resp.StatusCode);
+
+            var text = await resp.Content.ReadAsStringAsync(cancellationToken);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+            return doc.RootElement.Clone();
+        }
+
+        throw new HttpRequestException($"HTTP 429 sur {path}", null, HttpStatusCode.TooManyRequests);
+    }
+
+    private static TimeSpan ComputeRetryDelay(HttpResponseMessage resp, int attempt)
+    {
+        if (resp.Headers.RetryAfter is { } ra)
+        {
+            if (ra.Delta is { } delta && delta > TimeSpan.Zero)
+                return TimeSpan.FromMilliseconds(Math.Clamp(delta.TotalMilliseconds, 1000, 30000));
+            if (ra.Date is { } date)
+            {
+                var diff = date - DateTimeOffset.UtcNow;
+                if (diff > TimeSpan.Zero)
+                    return TimeSpan.FromMilliseconds(Math.Clamp(diff.TotalMilliseconds, 1000, 30000));
+            }
+        }
+        var baseSec = attempt switch
+        {
+            0 => 1.5,
+            1 => 3.0,
+            2 => 6.0,
+            3 => 10.0,
+            4 => 15.0,
+            _ => 20.0,
+        };
+        var jitterMs = Random.Shared.Next(150, 650);
+        return TimeSpan.FromSeconds(baseSec) + TimeSpan.FromMilliseconds(jitterMs);
     }
 
     private const string WorkspaceQuery = "&sort=created_at&show_trashed=false&exclude_shared=false";
